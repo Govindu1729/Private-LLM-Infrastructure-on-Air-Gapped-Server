@@ -475,6 +475,18 @@ This improved maintainability and made the frontend easier to extend.
 
 ---
 
+### 7. Air-gapped Qwen4 single-GPU migration
+
+Deploying the newly released Qwen4-35B-A3B (MoE) model on a single L40S presented unique infrastructure challenges on the air-gapped server.
+
+- **GLIBC Mismatch:** Pre-built `llama.cpp` binaries require Ubuntu 24.04 (`GLIBC_2.38`), but Flair2 runs Ubuntu 22.04 (`GLIBC 2.35`). Because `sudo` and `Docker` are forbidden, the only path was to compile `llama.cpp` entirely from source in user-space.
+- **User-Space CUDA Unification:** The system-wide CUDA 13.1 installation is incompatible with the active NVIDIA 570 driver. To bypass this, a unified symlink tree (`cuda-12.9-unified/`) was constructed by extracting and injecting missing `libcublas` and `cuda_cccl` headers directly from NVIDIA's Ubuntu 22.04 `.deb` packages.
+- **Air-Gapped Transfer Pipeline:** Because the server has no outbound internet, the CMake binary, source code, injected CUDA headers, and 36 GB of GGUF model weights were downloaded on a local Mac and transferred via `rsync`.
+
+This resulted in a secondary, isolated OpenAI-compatible endpoint on port `8012`, allowing the backend to route high-effort agentic tasks to the 35B MoE model while maintaining the 32K context window on the primary 27B model.
+
+---
+
 ## Design Principles
 
 ### Backend owns state
