@@ -1,2 +1,11 @@
-// Production source lives on the private inference server.
-// Copy the reviewed production version here before publishing source.
+import { ChatComposer } from './ChatComposer'
+
+function App() {
+  return (
+    <div className="app">
+      <ChatComposer />
+    </div>
+  )
+}
+
+export default App
