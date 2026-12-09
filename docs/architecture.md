@@ -6,24 +6,24 @@ Flair2 is built around a core principle: **the backend owns state, the model is 
 
 ```mermaid
 flowchart TB
-    subgraph Frontend["🌐 Frontend Layer"]
+    subgraph Frontend["Frontend Layer"]
         Browser[Browser]
         React[React + Vite<br/>:5173]
     end
     
-    subgraph Backend["⚡ Backend Layer"]
+    subgraph Backend["Backend Layer"]
         FastAPI[FastAPI<br/>:8003]
         SQLite[(SQLite)]
         Events[Run Events]
         Tools[Tool Dispatcher]
     end
     
-    subgraph Inference["🤖 Inference Layer"]
+    subgraph Inference["Inference Layer"]
         vLLM[vLLM<br/>:8002]
         GPUs[2× L40S GPUs]
     end
     
-    subgraph Tools["🔧 Tool Layer"]
+    subgraph Tools["Tool Layer"]
         FS[Filesystem]
         PY[Python Exec]
         WEB[Web Access]

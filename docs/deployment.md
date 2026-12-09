@@ -306,15 +306,4 @@ Startup order:
 
 ---
 
-## For Recruiters
-
-This deployment demonstrates practical experience with:
-
-- **Local LLM deployment:** vLLM serving, tensor parallelism, GPU memory management
-- **Air-gapped infrastructure:** SOCKS proxy plumbing, pre-staged dependencies, user-space installations
-- **CUDA compatibility:** User-space toolkit construction, driver compatibility workarounds
-- **Constraint-driven design:** No Docker, no `sudo`, limited storage, shared GPUs
-- **Full-stack deployment:** FastAPI backend, React frontend, SSE streaming
-- **Observability:** Health checks, troubleshooting, debugging
-
 The deployment is not just "run a model" — it's a carefully engineered system built under real constraints.
