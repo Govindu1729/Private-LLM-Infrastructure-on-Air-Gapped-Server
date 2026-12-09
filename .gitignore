@@ -59,3 +59,23 @@ docs/_bak/
 tmp/
 temp/
 *.tmp
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# macOS AppleDouble files (._* created by Finder/zip)
+._*
+
+# Local sync backups
+sync-backup-*.tgz
+
+# Old llama.cpp diagnostic dumps
+backend/llama/old_*.txt
+
+# Backup copies created by the patch scripts
+*.bak*
+_bak/
+_old/
+.exec_token
+*.sqlite3*
+uploads/

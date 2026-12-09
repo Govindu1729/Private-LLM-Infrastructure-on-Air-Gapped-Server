@@ -1,0 +1,28 @@
+2026-09-17 21:xx  lib.py.known-good-subagentfix
+  - tool_agent_spawn now sends tools on every step (was: step 0 only)
+  - rejects plan-shaped replies ("Let me ...") as final answer
+  - nudge text tightened
+  - failure returns use ok=False
+  Verified: BTC price + GLiRA summary, 3 steps each, chained tool calls.
+2026-09-18: escalation fixed
+  routes.py: import _next_effort; reset event; aggregate usage
+  App.jsx: reset handler (both SSE paths)
+  Verified: small prompt unchanged, large prompt escalates cleanly
+2026-09-18: agent.spawn_many now works via parent agent
+  - lib.py: stringify-list coercion at top of tool_agent_spawn_many
+    Handles both "['a','b']" (Python repr) and "[\"a\",\"b\"]" (JSON)
+    Qwen3 sends goals as a Python-repr string, not a native array
+  - Verified end-to-end: parent agent called agent.spawn_many once,
+    got count=3 wall=0.45s, wrote final answer with all results
+  - Known cosmetic issue: runs.error column says "final answer after tool"
+    even on success (see 12-OPEN-QUESTIONS.md §7)
+
+2026-09-18: runs.error column semantics fixed
+  - added runs.stop_reason TEXT column
+  - agent.py: 3 sites moved error=stop-reason -> stop_reason=
+  - backfilled 74 historical rows: error -> stop_reason, error = NULL
+  - error column now means real failure only
+  Verified: fresh run has status=done, stop_reason=accepted_without_tool,
+  error=None.
+  Note: 10 legacy failures remain in error column (8x vLLM 400s,
+  2x structured_calls NameError) from 2026-09-16/17. Not recurring.

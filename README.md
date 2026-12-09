@@ -106,11 +106,35 @@ The most valuable parts aren't just the model or UI — they're the surrounding 
 
 ```
 private-llm/
-├── backend/          # FastAPI application
-├── frontend/         # React + Vite (Qwen3.8-27B UI)
-├── frontend-qwen4/   # React + Vite (Qwen4-35B UI)
-├── docs/             # Architecture, history, roadmap
-├── deploy.sh         # Deployment script
+├── backend/          # FastAPI application + llama.cpp control scripts
+│   ├── main.py       # App shell, includes modular route files
+│   ├── agent.py      # Agent runtime, tool dispatch, effort router
+│   ├── lib.py        # Config, DB, tools, schemas
+│   ├── agent_api.py  # Native tool-calling endpoint against llama.cpp
+│   ├── files_api.py  # Upload + profile CSV/Excel/PDF
+│   ├── tools_api.py  # Tool discovery + Python sandbox exec
+│   ├── ui_api.py     # Model + system metadata endpoints
+│   ├── routes.py     # Legacy /chat + /runs endpoints
+│   ├── run_events.py # Event-sourced run storage (SQLite)
+│   ├── model_router.py # Effort-budget selection
+│   └── llama/        # Start/stop scripts for llama.cpp on GPU 0
+├── frontend/         # React + Vite (paper-and-ink UI)
+│   ├── src/
+│   │   ├── App.jsx         # Root component, settings, command palette
+│   │   ├── Thread.tsx      # Message rendering + streaming parser
+│   │   ├── ChatComposer.tsx # Input, bench, data upload tray
+│   │   ├── Artifacts.tsx   # HTML/SVG artifact side panel
+│   │   ├── RunInspector.tsx # Event replay for agent runs
+│   │   ├── Markdown.tsx    # Custom markdown renderer
+│   │   ├── lib.ts          # API client, retry, token handling
+│   │   ├── store.ts        # Zustand-like state
+│   │   └── index.css       # Paper-and-ink styles
+│   ├── vite.flair.config.js # Vite config with token injection
+│   └── vite.config.ts       # Fallback Vite config
+├── docs/             # Architecture, history, roadmap, migration notes
+├── deploy.sh         # rsync script for Flair2 deployment
+├── .env.example      # Documented environment variables
+├── LICENSE
 └── README.md         # You are here
 ```
 

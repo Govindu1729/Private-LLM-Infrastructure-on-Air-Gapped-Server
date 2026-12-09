@@ -1,352 +1,134 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ModelSwitcher } from './ModelSwitcher';
-import { useModelSelection, type ModelId } from './models';
-import {
-  useStreamingToolParser,
-  type FinishReason,
-  type ToolCallResult,
-} from './useStreamingToolParser';
-import { TOOL_SPECS, dispatchTool, type ToolOutcome } from './tools';
+import { useEffect, useRef, useState } from 'react'
+import type { ClipboardEvent, KeyboardEvent } from 'react'
+import type { Attachment } from './lib'
+import { fmtDur } from './lib'
+import { toAttachments } from './prep'
+import { AttachmentStrip } from './Media'
+import { Icon } from './Icons'
 
-/* ------------------------------------------------------------- types --- */
+const PHASE = { wait: 'waiting', think: 'reasoning', answer: 'writing' } as const
 
-export interface ToolCallWire {
-  id: string;
-  type: 'function';
-  function: { name: string; arguments: string };
-}
+export function ChatComposer({ draft, setDraft, busy, live, onSend, onStop, settings, visionOff }: any) {
+  const [atts, setAtts] = useState<Attachment[]>([])
+  const [note, setNote] = useState('')
+  const [working, setWorking] = useState(false)
+  const [drag, setDrag] = useState(false)
+  const [, tick] = useState(0)
+  const ta = useRef<HTMLTextAreaElement>(null)
+  const file = useRef<HTMLInputElement>(null)
+  const sRef = useRef(settings)
+  sRef.current = settings
 
-export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string | null;
-  tool_calls?: ToolCallWire[];
-  tool_call_id?: string;
-  name?: string;
-}
-
-const MAX_STEPS = 8;
-const SYSTEM: ChatMessage = {
-  role: 'system',
-  content:
-    'You are a local agent running air-gapped. Use the provided tools when they help. ' +
-    'There is no internet access.',
-};
-
-/* --------------------------------------------------------- component --- */
-
-export function ChatComposer() {
-  const [model, setModel] = useModelSelection();
-  const [history, setHistory] = useState<ChatMessage[]>([SYSTEM]);
-  const [draft, setDraft] = useState('');
-  const [toolLog, setToolLog] = useState<ToolOutcome[]>([]);
-  const [loopError, setLoopError] = useState<string | null>(null);
-
-  const runIdRef = useRef<string>(`run_${crypto.randomUUID().replace(/-/g, '')}`);
-  const turnRef = useRef<((t: TurnSnapshot) => void) | null>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
-
-  // onFinish resolves the promise the loop is awaiting. This is why the hook
-  // needed the patch: reading chat.content here would see a stale render.
-  const chat = useStreamingToolParser({
-    onFinish: (snapshot) => {
-      const resolve = turnRef.current;
-      turnRef.current = null;
-      resolve?.(snapshot);
-    },
-  });
-
-  const streaming = chat.status === 'streaming';
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [history, chat.content]);
-
-  const logEvent = useCallback(
-    (kind: string, payload: unknown) => {
-      void fetch(`/api/runs/${runIdRef.current}/events`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind, model_id: model, payload }),
-        keepalive: true,
-      }).catch(() => {
-        /* the log is best-effort; never block the UI on it */
-      });
-    },
-    [model],
-  );
-
-  const runTurn = useCallback(
-    (messages: ChatMessage[], step: number): Promise<TurnSnapshot> =>
-      new Promise((resolve) => {
-        turnRef.current = resolve;
-        void chat.run('/api/chat/stream', {
-          model_id: model,
-          messages,
-          tools: TOOL_SPECS,
-          run_id: runIdRef.current,
-          step,
-        });
-      }),
-    [chat, model],
-  );
-
-  const send = useCallback(async () => {
-    const text = draft.trim();
-    if (!text || streaming) return;
-
-    setDraft('');
-    setLoopError(null);
-
-    // The model only ever sees `working`; `history` is the committed view.
-    let working: ChatMessage[] = [...history, { role: 'user', content: text }];
-    setHistory(working);
-
-    for (let step = 0; step < MAX_STEPS; step++) {
-      const turn = await runTurn(working, step);
-
-      if (turn.status === 'aborted') return;
-      if (turn.status === 'error') {
-        setLoopError(turn.error ?? 'Stream failed');
-        return;
-      }
-
-      const assistant: ChatMessage = {
-        role: 'assistant',
-        content: turn.content || null,
-        ...(turn.toolCalls.length
-          ? { tool_calls: turn.toolCalls.map(toWire) }
-          : {}),
-      };
-      working = [...working, assistant];
-      setHistory(working);
-
-      if (turn.finishReason !== 'tool_calls' || turn.toolCalls.length === 0) return;
-
-      // Fail fast on a malformed call rather than feeding the model garbage.
-      const broken = turn.toolCalls.find((t) => !t.ok);
-      if (broken && !broken.ok) {
-        setLoopError(`Model emitted an unusable tool call: ${broken.error}`);
-        logEvent('tool.failed', { id: broken.id, error: broken.error, raw: broken.rawArguments });
-        return;
-      }
-
-      const results: ChatMessage[] = [];
-      for (const result of turn.toolCalls) {
-        if (!result.ok) continue;
-        const { id, name, args } = result.call;
-        logEvent('tool.started', { id, name, args });
-
-        const outcome = await dispatchTool(name, args, { runId: runIdRef.current });
-        setToolLog((prev) => [...prev, outcome]);
-        logEvent(outcome.ok ? 'tool.succeeded' : 'tool.failed', {
-          id,
-          name,
-          durationMs: outcome.durationMs,
-          ...(outcome.ok ? {} : { error: outcome.content }),
-        });
-
-        results.push({
-          role: 'tool',
-          tool_call_id: id,
-          name,
-          content: outcome.content,
-        });
-      }
-
-      // Every tool_call id must be answered or the next turn 400s upstream.
-      working = [...working, ...results];
-      setHistory(working);
+  const add = async (files: File[]) => {
+    if (!files.length || working) return
+    setWorking(true); setNote('')
+    const s = sRef.current
+    let last = ''
+    try {
+      const got = await toAttachments(files, { imgSide: s.imgSide, frames: s.frames, frameSide: s.frameSide },
+        (m: string) => { last = m; setNote(m) })
+      setAtts(a => [...a, ...got])
+      setNote(got.length === files.length ? '' : last)
+    } catch (e: any) {
+      setNote(String(e?.message || e))
+    } finally {
+      setWorking(false)
     }
-
-    setLoopError(`Stopped after ${MAX_STEPS} tool steps without a final answer.`);
-  }, [draft, history, logEvent, runTurn, streaming]);
-
-  const newRun = useCallback(() => {
-    chat.reset();
-    runIdRef.current = `run_${crypto.randomUUID().replace(/-/g, '')}`;
-    setHistory([SYSTEM]);
-    setToolLog([]);
-    setLoopError(null);
-  }, [chat]);
-
-  return (
-    <div className="flex h-full flex-col bg-slate-950 text-slate-100">
-      <header className="flex items-center justify-between gap-4 border-b border-slate-800 px-6 py-3">
-        <div className="min-w-0">
-          <h1 className="text-sm font-semibold">Local Agent</h1>
-          <p className="truncate font-mono text-xs text-slate-500">{runIdRef.current}</p>
-        </div>
-        <div className="flex items-center gap-3">
-          <ModelSwitcher value={model} onChange={setModel} disabled={streaming} />
-          <button
-            type="button"
-            onClick={newRun}
-            disabled={streaming}
-            className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300
-                       hover:bg-slate-800 disabled:opacity-40"
-          >
-            New run
-          </button>
-        </div>
-      </header>
-
-      <main className="flex-1 space-y-4 overflow-y-auto px-6 py-4">
-        {history.filter((m) => m.role !== 'system').map((m, i) => (
-          <MessageBubble key={i} message={m} />
-        ))}
-
-        {streaming && (chat.content || chat.reasoning) && (
-          <StreamingBubble content={chat.content} reasoning={chat.reasoning} />
-        )}
-        {streaming && !chat.content && (
-          <p className="text-xs text-slate-500">Waiting on {model}…</p>
-        )}
-
-        {toolLog.length > 0 && <ToolTimeline entries={toolLog} />}
-
-        {(loopError || chat.error) && (
-          <div
-            role="alert"
-            className="rounded-lg border border-red-800 bg-red-950/60 px-4 py-3 text-sm text-red-200"
-          >
-            {loopError ?? chat.error}
-          </div>
-        )}
-        <div ref={bottomRef} />
-      </main>
-
-      <footer className="border-t border-slate-800 p-4">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void send();
-          }}
-          className="flex gap-2"
-        >
-          <textarea
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void send();
-              }
-            }}
-            rows={2}
-            placeholder="Ask the agent… (Enter to send, Shift+Enter for a newline)"
-            aria-label="Message"
-            className="flex-1 resize-none rounded-xl border border-slate-700 bg-slate-900 px-4 py-3
-                       text-sm placeholder:text-slate-600 focus:border-indigo-500 focus:outline-none"
-          />
-          {streaming ? (
-            <button
-              type="button"
-              onClick={chat.cancel}
-              className="rounded-xl bg-red-600 px-5 text-sm font-semibold hover:bg-red-500"
-            >
-              Stop
-            </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!draft.trim()}
-              className="rounded-xl bg-indigo-600 px-5 text-sm font-semibold
-                         hover:bg-indigo-500 disabled:opacity-40"
-            >
-              Send
-            </button>
-          )}
-        </form>
-      </footer>
-    </div>
-  );
-}
-
-/* ----------------------------------------------------------- helpers --- */
-
-interface TurnSnapshot {
-  content: string;
-  reasoning: string;
-  toolCalls: ToolCallResult[];
-  finishReason: FinishReason | null;
-  status: 'done' | 'aborted' | 'error';
-  error: string | null;
-}
-
-/** Re-serialize to the exact wire shape both runtimes expect on the next turn. */
-function toWire(r: ToolCallResult): ToolCallWire {
-  return r.ok
-    ? {
-        id: r.call.id,
-        type: 'function',
-        function: { name: r.call.name, arguments: JSON.stringify(r.call.args) },
-      }
-    : { id: r.id, type: 'function', function: { name: r.name, arguments: r.rawArguments } };
-}
-
-function MessageBubble({ message }: { message: ChatMessage }) {
-  if (message.role === 'tool') {
-    return (
-      <details className="rounded-lg border border-slate-800 bg-slate-900/60 px-4 py-2 text-xs">
-        <summary className="cursor-pointer text-emerald-400">
-          tool result · {message.name}
-        </summary>
-        <pre className="mt-2 overflow-x-auto whitespace-pre-wrap text-slate-400">
-          {message.content}
-        </pre>
-      </details>
-    );
   }
 
-  const mine = message.role === 'user';
-  return (
-    <div className={mine ? 'flex justify-end' : 'flex justify-start'}>
-      <div
-        className={`max-w-[75ch] whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm ${
-          mine ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-100'
-        }`}
-      >
-        {message.content}
-        {message.tool_calls?.map((tc) => (
-          <p key={tc.id} className="mt-2 font-mono text-xs text-amber-300">
-            → {tc.function.name}({tc.function.arguments})
-          </p>
-        ))}
-      </div>
-    </div>
-  );
-}
+  useEffect(() => {
+    let depth = 0
+    const has = (e: DragEvent) => Array.from(e.dataTransfer?.types || []).includes('Files')
+    const reset = () => { depth = 0; setDrag(false) }
+    const enter = (e: DragEvent) => { if (has(e)) { depth++; setDrag(true); e.preventDefault() } }
+    const over = (e: DragEvent) => { if (has(e)) e.preventDefault() }
+    const leave = (e: DragEvent) => { if (has(e)) { depth = Math.max(0, depth - 1); if (!depth) setDrag(false) } }
+    const drop = (e: DragEvent) => { if (!has(e)) return; e.preventDefault(); reset(); void add(Array.from(e.dataTransfer!.files)) }
+    window.addEventListener('dragenter', enter); window.addEventListener('dragover', over)
+    window.addEventListener('dragleave', leave); window.addEventListener('drop', drop)
+    window.addEventListener('dragend', reset); window.addEventListener('blur', reset)
+    return () => {
+      window.removeEventListener('dragenter', enter); window.removeEventListener('dragover', over)
+      window.removeEventListener('dragleave', leave); window.removeEventListener('drop', drop)
+      window.removeEventListener('dragend', reset); window.removeEventListener('blur', reset)
+    }
+  })
 
-function StreamingBubble({ content, reasoning }: { content: string; reasoning: string }) {
+  useEffect(() => {
+    const el = ta.current
+    if (!el) return
+    el.style.height = '0px'
+    el.style.height = Math.min(el.scrollHeight, 220) + 'px'
+  }, [draft])
+
+  useEffect(() => {
+    if (!live) return
+    const id = setInterval(() => tick(n => n + 1), 250)
+    return () => clearInterval(id)
+  }, [live])
+
+  const hasInput = !!String(draft || '').trim() || atts.length > 0
+  const canSend = !busy && !working && hasInput
+
+  const submit = async () => {
+    if (busy || working) return
+    const text = String(draft || '').trim()
+    if (!text && !atts.length) return
+    const a = atts
+    setDraft(''); setAtts([]); setNote('')
+    try { await onSend(text, a) } catch (e) { console.error(e); setDraft(text); setAtts(a) }
+  }
+
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.shiftKey && !(e.nativeEvent as any).isComposing) { e.preventDefault(); void submit() }
+    if (e.key === 'Escape' && busy) onStop()
+  }
+  const onPaste = (e: ClipboardEvent) => {
+    const fs = Array.from(e.clipboardData?.files || [])
+    if (fs.length) { e.preventDefault(); void add(fs) }
+  }
+
   return (
-    <div className="flex justify-start">
-      <div className="max-w-[75ch] rounded-2xl bg-slate-900 px-4 py-3 text-sm">
-        {reasoning && (
-          <details className="mb-2 text-xs text-slate-500">
-            <summary className="cursor-pointer">reasoning</summary>
-            <p className="mt-1 whitespace-pre-wrap">{reasoning}</p>
-          </details>
+    <div className="composer">
+      {drag && <div className="drop">drop to attach</div>}
+      <div className="cwrap">
+        {!!atts.length && (
+          <div className="cpp">
+            <AttachmentStrip items={atts} onRemove={(id: string) => setAtts(a => a.filter(x => x.id !== id))} />
+          </div>
         )}
-        <p className="whitespace-pre-wrap">
-          {content}
-          <span className="ml-0.5 inline-block h-4 w-2 animate-pulse bg-slate-400 align-middle" />
-        </p>
+        <textarea ref={ta} className="ta" rows={1} value={draft} spellCheck={false} autoFocus
+          placeholder="Message Qwen — ⏎ to send, ⇧⏎ for a new line. Paste, drop or attach files for vision."
+          onChange={e => setDraft(e.target.value)} onKeyDown={onKey} onPaste={onPaste} />
+        <div className="cbar">
+          <button type="button" className="iconbtn" title="attach files" disabled={working} onClick={() => file.current?.click()}>
+            <Icon name="clip" />
+          </button>
+          <input ref={file} type="file" multiple hidden
+            accept="image/*,video/*,text/*,.csv,.tsv,.json,.md,.py,.log"
+            onChange={e => { void add(Array.from(e.target.files || [])); e.currentTarget.value = '' }} />
+          {working && <span className="eq"><i /><i /><i /></span>}
+          {note && <span className="note mono">{note}</span>}
+          {!working && !note && visionOff && !atts.length && (
+            <span className="note mono">no vision on this server — attachments go as filenames</span>
+          )}
+          <span className="grow" />
+          {live && (
+            <span className="livemono mono">
+              <span className="eq"><i /><i /><i /></span>
+              {PHASE[live.phase as keyof typeof PHASE]} · {fmtDur(Date.now() - live.startedAt)}
+              {live.tokens > 0 && <> · {live.tokens} tok</>}
+              {live.tps > 0 && <> · {live.tps.toFixed(0)}/s</>}
+            </span>
+          )}
+          {busy
+            ? <button type="button" className="send stop" title="stop (Esc)" onClick={onStop}><Icon name="stop" size={12} />stop</button>
+            : <button type="button" className={'send' + (canSend ? ' ready' : '')} title="send (⏎)" disabled={!canSend} onClick={() => void submit()}><Icon name="send" size={15} /></button>}
+        </div>
       </div>
+      <div className="footline mono">local · air-gapped · nothing leaves this server</div>
     </div>
-  );
+  )
 }
 
-function ToolTimeline({ entries }: { entries: ToolOutcome[] }) {
-  return (
-    <ul className="space-y-1 text-xs text-slate-500">
-      {entries.map((e, i) => (
-        <li key={i}>
-          <span className={e.ok ? 'text-emerald-400' : 'text-red-400'}>
-            {e.ok ? '✓' : '✗'}
-          </span>{' '}
-          {e.name} · {e.durationMs}ms
-        </li>
-      ))}
-    </ul>
-  );
-}
+export default ChatComposer

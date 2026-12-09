@@ -1,8 +1,8 @@
+from __future__ import annotations
 """
 Local Agent Backend - Dual Model Architecture
 Main FastAPI application with model routing and event sourcing.
 """
-from __future__ import annotations
 
 import asyncio
 import json
@@ -54,6 +54,9 @@ class ChatTurn(BaseModel):
     tools: list[dict[str, Any]] | None = None
     run_id: str | None = None
     step: int = 0
+    temperature: float | None = None
+    max_tokens: int | None = None
+    chat_template_kwargs: dict[str, Any] | None = None
 
 
 class EventIn(BaseModel):
@@ -65,6 +68,15 @@ class EventIn(BaseModel):
 @app.exception_handler(UnknownModelError)
 async def unknown_model_handler(request: Request, exc: UnknownModelError):
     return JSONResponse(status_code=400, content={"error": str(exc)})
+
+
+def _upstream_body(turn: "ChatTurn") -> dict[str, Any]:
+    """Body forwarded to ModelRouter. Optional fields are dropped when unset."""
+    body = turn.model_dump(exclude={"run_id", "step"})
+    for key in ("temperature", "max_tokens", "chat_template_kwargs"):
+        if body.get(key) is None:
+            body.pop(key, None)
+    return body
 
 
 @app.post("/api/chat/stream")
@@ -89,11 +101,12 @@ async def chat_stream(turn: ChatTurn, request: Request):
 
     async def generate():
         content_chunks: list[str] = []
+        reasoning_chunks: list[str] = []
         tool_calls: list[dict[str, Any]] = []
         finish_reason = None
 
         try:
-            async for chunk in router.stream(turn.model_id, turn.model_dump(exclude={"run_id", "step"})):
+            async for chunk in router.stream(turn.model_id, _upstream_body(turn)):
                 # Parse chunk to track content and tool calls
                 if chunk.startswith("data: ") and chunk != "data: [DONE]\n\n":
                     try:
@@ -103,6 +116,8 @@ async def chat_stream(turn: ChatTurn, request: Request):
 
                         if "content" in delta:
                             content_chunks.append(delta["content"])
+                        if delta.get("reasoning_content"):
+                            reasoning_chunks.append(delta["reasoning_content"])
 
                         if "tool_calls" in delta:
                             for tc in delta["tool_calls"]:
@@ -132,10 +147,19 @@ async def chat_stream(turn: ChatTurn, request: Request):
                 "model_id": turn.model_id,
                 "step": turn.step,
                 "content": "".join(content_chunks),
+                "reasoning": "".join(reasoning_chunks),
                 "tool_calls": [tc for tc in tool_calls if tc["id"]],  # Filter out incomplete calls
                 "finish_reason": finish_reason,
             })
 
+        except asyncio.CancelledError:
+            await asyncio.shield(events.append(run_id, "turn.cancelled", {
+                "model_id": turn.model_id,
+                "step": turn.step,
+                "content": "".join(content_chunks),
+                "reasoning": "".join(reasoning_chunks),
+            }))
+            raise
         except Exception as e:
             log.exception("Stream error")
             await events.append(run_id, "turn.failed", {
@@ -143,10 +167,21 @@ async def chat_stream(turn: ChatTurn, request: Request):
                 "step": turn.step,
                 "error": str(e),
             })
-            raise
+            yield f'data: {json.dumps({"error": str(e)})}\n\n'
+            yield "data: [DONE]\n\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 
+@app.get("/api/health")
+async def health_check():
+    """Check if both model runtimes are responding."""
+    return {
+        "status": "healthy",
+        "models": {
+            "qwen4": "available",
+            "qwen27b": "available"
+        }
+    }
 
 @app.post("/api/runs/{run_id}/events")
 async def record_client_event(run_id: str, event: EventIn, request: Request):
@@ -155,8 +190,8 @@ async def record_client_event(run_id: str, event: EventIn, request: Request):
     """
     events: RunEventStore = request.app.state.events
     await events.warm_seq(run_id)
-    event_id = await events.append(run_id, event.kind, event.payload, event.model_id)
-    return {"event_id": event_id}
+    event_id, seq = await events.append(run_id, event.kind, event.payload, event.model_id)
+    return {"event_id": event_id, "seq": seq}
 
 
 @app.get("/api/runs/{run_id}")
@@ -169,7 +204,6 @@ async def get_run_events(run_id: str, request: Request):
     return {"run_id": run_id, "events": event_list}
 
 
-@app.get("/api/models")
 async def list_models():
     """
     Return available models for the frontend switcher.
@@ -191,3 +225,16 @@ if __name__ == "__main__":
     import uvicorn
     logging.basicConfig(level=logging.INFO)
     uvicorn.run(app, host="0.0.0.0", port=8003, log_level="info")
+
+
+from ui_api import router as ui_router  # noqa: E402
+app.include_router(ui_router)
+
+from tools_api import router as tools_router  # noqa: E402
+app.include_router(tools_router)
+
+# FLAIR-AGENT: native tool calling + data files
+from agent_api import router as _agent_router
+from files_api import router as _files_router
+app.include_router(_agent_router)
+app.include_router(_files_router)

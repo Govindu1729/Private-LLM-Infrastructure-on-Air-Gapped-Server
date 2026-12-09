@@ -188,7 +188,7 @@ class ModelRouter:
         return self._stream(model_id, spec, body, rid)
 
     def _build_payload(self, spec: UpstreamSpec, body: Mapping[str, Any]) -> dict[str, Any]:
-        payload = {k: v for k, v in body.items() if k in FORWARDED_FIELDS and v is not None}
+        payload = {k: v for k, v in body.items() if k in (set(FORWARDED_FIELDS) | {"chat_template_kwargs", "temperature", "max_tokens"}) and v is not None}
         payload["model"] = spec.served_model
         payload["stream"] = True
         return payload

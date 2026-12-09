@@ -9,6 +9,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@esbuild/linux-x64": "file:esbuild-linux-x64-0.25.12.tgz",
+    "@rollup/rollup-linux-x64-gnu": "file:rollup-rollup-linux-x64-gnu-4.70.0.tgz",
+    "lightningcss-linux-x64-gnu": "file:lightningcss-linux-x64-gnu-1.33.0.tgz",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
